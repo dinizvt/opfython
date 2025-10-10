@@ -27,7 +27,7 @@ class OPF:
     def __init__(
         self,
         distance: str = "log_squared_euclidean",
-        pre_computed_distance: Optional[str] = None,
+        pre_computed_distance: Optional[np.ndarray] = None,
     ) -> None:
         """Initialization method.
 
@@ -44,9 +44,9 @@ class OPF:
         self.distance = distance
         self.distance_fn = d.DISTANCES[distance]
 
-        if pre_computed_distance:
+        if pre_computed_distance is not None:
             self.pre_computed_distance = True
-            self._read_distances(pre_computed_distance)
+            self.pre_distances = pre_computed_distance
         else:
             self.pre_computed_distance = False
             self.pre_distances = None
@@ -182,32 +182,6 @@ class OPF:
                 raise e.TypeError("`pre_distances` should be a numpy array")
 
         self._pre_distances = pre_distances
-
-    def _read_distances(self, file_name: str) -> None:
-        """Reads the distance between nodes from a pre-defined file.
-
-        Args:
-            file_name: File to be loaded.
-
-        """
-
-        logger.debug("Running private method: read_distances().")
-
-        extension = file_name.split(".")[-1]
-
-        if extension == "csv":
-            distances = loader.load_csv(file_name)
-        elif extension == "txt":
-            distances = loader.load_txt(file_name)
-        else:
-            raise e.ArgumentError(
-                "File extension not recognized. It should be either `.csv` or .txt`"
-            )
-
-        if distances is None:
-            raise e.ValueError("Pre-computed distances could not been properly loaded")
-
-        self.pre_distances = distances
 
     def get_distances(self, normalize: bool = False) -> np.array:
         """Gets the distance matrix.

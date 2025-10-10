@@ -58,7 +58,7 @@ class Node:
 
     @idx.setter
     def idx(self, idx: int) -> None:
-        if not isinstance(idx, int):
+        if not isinstance(idx, (int, np.integer)):
             raise e.TypeError("`idx` should be an integer")
         if idx < 0:
             raise e.ValueError("`idx` should be >= 0")
@@ -73,7 +73,7 @@ class Node:
 
     @label.setter
     def label(self, label: int) -> None:
-        if not isinstance(label, int):
+        if not isinstance(label, (int, np.integer)):
             raise e.TypeError("`label` should be an integer")
         if label < 0:
             raise e.ValueError("`label` should be >= 0")
@@ -88,7 +88,7 @@ class Node:
 
     @predicted_label.setter
     def predicted_label(self, predicted_label: int) -> None:
-        if not isinstance(predicted_label, int):
+        if not isinstance(predicted_label, (int, np.integer)):
             raise e.TypeError("`predicted_label` should be an integer")
         if predicted_label < 0:
             raise e.ValueError("`predicted_label` should be >= 0")
@@ -103,7 +103,7 @@ class Node:
 
     @cluster_label.setter
     def cluster_label(self, cluster_label: int) -> None:
-        if not isinstance(cluster_label, int):
+        if not isinstance(cluster_label, (int, np.integer)):
             raise e.TypeError("`cluster_label` should be an integer")
         if cluster_label < 0:
             raise e.ValueError("`cluster_label` should be >= 0")
@@ -170,7 +170,7 @@ class Node:
 
     @n_plateaus.setter
     def n_plateaus(self, n_plateaus: int) -> None:
-        if not isinstance(n_plateaus, int):
+        if not isinstance(n_plateaus, (int, np.integer)):
             raise e.TypeError("`n_plateaus` should be an integer")
         if n_plateaus < 0:
             raise e.ValueError("`n_plateaus` should be >= 0")
@@ -198,7 +198,7 @@ class Node:
 
     @root.setter
     def root(self, root: int) -> None:
-        if not isinstance(root, int):
+        if not isinstance(root, (int, np.integer)):
             raise e.TypeError("`root` should be an integer")
         if root < 0:
             raise e.ValueError("`root` should be >= 0")
@@ -226,7 +226,7 @@ class Node:
 
     @pred.setter
     def pred(self, pred: int) -> None:
-        if not isinstance(pred, int):
+        if not isinstance(pred, (int, np.integer)):
             raise e.TypeError("`pred` should be an integer")
         if pred < c.NIL:
             raise e.ValueError("`pred` should have a value larger than `NIL`, e.g., -1")

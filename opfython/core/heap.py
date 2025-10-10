@@ -2,6 +2,7 @@
 """
 
 from typing import List, Optional
+import numpy as np
 
 import opfython.utils.constants as c
 import opfython.utils.exception as e
@@ -22,10 +23,10 @@ class Heap:
         self.size = size
         self.policy = policy
 
-        self.cost = [c.FLOAT_MAX for i in range(size)]
-        self.color = [c.WHITE for i in range(size)]
-        self.p = [-1 for i in range(size)]
-        self.pos = [-1 for i in range(size)]
+        self.cost = np.full(size, c.FLOAT_MAX)
+        self.color = np.full(size, c.WHITE)
+        self.p = np.full(size, -1, dtype=np.int32)
+        self.pos = np.full(size, -1, dtype=np.int32)
 
         self.last = -1
 
@@ -58,54 +59,54 @@ class Heap:
         self._policy = policy
 
     @property
-    def cost(self) -> List[float]:
+    def cost(self) -> np.array:
         """List of nodes' costs."""
 
         return self._cost
 
     @cost.setter
-    def cost(self, cost: List[float]) -> None:
-        if not isinstance(cost, list):
-            raise e.TypeError("`cost` should be a list")
+    def cost(self, cost: np.array) -> None:
+        if not isinstance(cost, np.ndarray):
+            raise e.TypeError("`cost` should be a numpy array")
 
         self._cost = cost
 
     @property
-    def color(self) -> List[int]:
+    def color(self) -> np.array:
         """List of nodes' colors."""
 
         return self._color
 
     @color.setter
-    def color(self, color: List[int]) -> None:
-        if not isinstance(color, list):
-            raise e.TypeError("`color` should be a list")
+    def color(self, color: np.array) -> None:
+        if not isinstance(color, np.ndarray):
+            raise e.TypeError("`color` should be a numpy array")
 
         self._color = color
 
     @property
-    def p(self) -> List[int]:
+    def p(self) -> np.array:
         """List of nodes' values."""
 
         return self._p
 
     @p.setter
-    def p(self, p: List[int]) -> None:
-        if not isinstance(p, list):
-            raise e.TypeError("`p` should be a list")
+    def p(self, p: np.array) -> None:
+        if not isinstance(p, np.ndarray):
+            raise e.TypeError("`p` should be a numpy array")
 
         self._p = p
 
     @property
-    def pos(self) -> List[int]:
+    def pos(self) -> np.array:
         """List of nodes' positioning markers."""
 
         return self._pos
 
     @pos.setter
-    def pos(self, pos: List[int]) -> None:
-        if not isinstance(pos, list):
-            raise e.TypeError("`pos` should be a list")
+    def pos(self, pos: np.array) -> None:
+        if not isinstance(pos, np.ndarray):
+            raise e.TypeError("`pos` should be a numpy array")
 
         self._pos = pos
 
