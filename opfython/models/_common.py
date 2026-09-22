@@ -94,7 +94,7 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
                 else:
                     weight = model.distance_fn(node.features, neighbour.features)
 
-                current_cost = np.maximum(heap.cost[p], weight)
+                current_cost = max(heap.cost[p], weight)
                 if current_cost < heap.cost[q]:
                     neighbour.pred = p
                     neighbour.predicted_label = node.predicted_label

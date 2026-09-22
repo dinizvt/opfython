@@ -181,7 +181,7 @@ class SupervisedOPF(OPF):
             else:
                 weight = self.distance_fn(self.subgraph.nodes[k].features, pred_subgraph.nodes[i].features)
 
-            min_cost = np.maximum(self.subgraph.nodes[k].cost, weight)
+            min_cost = max(self.subgraph.nodes[k].cost, weight)
 
             current_label = self.subgraph.nodes[k].predicted_label
 
@@ -196,7 +196,7 @@ class SupervisedOPF(OPF):
                 else:
                     weight = self.distance_fn(self.subgraph.nodes[l].features, pred_subgraph.nodes[i].features)
 
-                temp_min_cost = np.maximum(self.subgraph.nodes[l].cost, weight)
+                temp_min_cost = max(self.subgraph.nodes[l].cost, weight)
                 if temp_min_cost < min_cost:
                     min_cost = temp_min_cost
                     conqueror = l
