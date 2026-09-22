@@ -6,11 +6,14 @@
 import numpy as np
 from numba import njit, prange
 
+import opfython.math.distance as distance_module
 import opfython.utils.constants as c
+
 import opfython.utils.exception as e
 from opfython.core.heap import Heap
 from opfython.core.opf import OPF
 from opfython.math.distance import log_squared_euclidean_distance
+
 from opfython.subgraphs.knn import KNNSubgraph
 
 
@@ -65,6 +68,27 @@ def _predict_supervised_core(
         out_labels[i] = current_label
 
     return conquerors, out_labels
+
+
+@njit(cache=True, parallel=True, nogil=True)
+def _relax_batch_core(features, idx, p, active, pre_computed, pre_distances):
+    """Compute the weights from `p` to every active node in parallel.
+
+    The weights are bit-identical to calling the distance function one pair at
+    a time; only their computation is batched and parallelized.
+    """
+
+    k = active.shape[0]
+    out = np.empty(k, dtype=np.float64)
+
+    for j in prange(k):
+        q = int(active[j])
+        if pre_computed:
+            out[j] = pre_distances[idx[p], idx[q]]
+        else:
+            out[j] = log_squared_euclidean_distance(features[p], features[q])
+
+    return out
 
 
 def _predict_knn(model: OPF, features: np.ndarray, indexes: np.ndarray | None) -> KNNSubgraph:
@@ -143,19 +167,38 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
     pre_distances = model.pre_distances
     pre_computed = model.pre_computed_distance
 
-    while not heap.is_empty():
-        p = heap.remove()
-        node = nodes[p]
-        subgraph.idx_nodes.append(p)
-        node.cost = heap_cost[p]
+    # Compiled parallel path: weights for every active node are computed in
+    # one batch without the GIL; the heap operations keep their exact order.
+    fast_path = (
+        not pre_computed
+        and distance_fn is distance_module.DISTANCES["log_squared_euclidean"]
+        and subgraph.n_nodes > 1
+        and nodes[0].features.dtype == np.float64
+    )
 
-        cost_p = heap_cost[p]
-        for q, neighbour in enumerate(nodes):
-            if p != q and cost_p < heap_cost[q]:
-                if pre_computed:
-                    weight = pre_distances[node.idx][neighbour.idx]
-                else:
-                    weight = distance_fn(node.features, neighbour.features)
+    if fast_path:
+        features = np.asarray([n.features for n in nodes], dtype=np.float64)
+        idx = np.asarray([n.idx for n in nodes], dtype=np.int64)
+        dummy_pre = np.zeros((1, 1))
+
+        while not heap.is_empty():
+            p = heap.remove()
+            nodes[p].cost = heap_cost[p]
+            subgraph.idx_nodes.append(p)
+
+            cost_p = heap_cost[p]
+            colors = heap.color
+            active = np.asarray(
+                [q for q in range(subgraph.n_nodes) if colors[q] != c.BLACK and cost_p < heap_cost[q]],
+                dtype=np.int64,
+            )
+            weights = _relax_batch_core(features, idx, p, active, False, dummy_pre)
+
+            node = nodes[p]
+            for j in range(active.shape[0]):
+                q = int(active[j])
+                neighbour = nodes[q]
+                weight = weights[j]
 
                 current_cost = max(cost_p, weight)
                 if current_cost < heap_cost[q]:
@@ -165,3 +208,26 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
                         neighbour.label = neighbour.predicted_label
 
                     heap_update(q, current_cost)
+    else:
+        while not heap.is_empty():
+            p = heap.remove()
+            node = nodes[p]
+            subgraph.idx_nodes.append(p)
+            node.cost = heap_cost[p]
+
+            cost_p = heap_cost[p]
+            for q, neighbour in enumerate(nodes):
+                if p != q and cost_p < heap_cost[q]:
+                    if pre_computed:
+                        weight = pre_distances[node.idx][neighbour.idx]
+                    else:
+                        weight = distance_fn(node.features, neighbour.features)
+
+                    current_cost = max(cost_p, weight)
+                    if current_cost < heap_cost[q]:
+                        neighbour.pred = p
+                        neighbour.predicted_label = node.predicted_label
+                        if update_labels:
+                            neighbour.label = neighbour.predicted_label
+
+                        heap_update(q, current_cost)
