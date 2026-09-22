@@ -28,6 +28,8 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | 1     | `ufunc_generic_fastcall` + `PyArray_NewFromDescr_int` (numpy, 6.33% + 3.62% self) | `np.maximum` escalar → builtin `max` em `_grow_minimax_forest` e `SupervisedOPF.predict` | 6.00 s → 3.00 s (2000 samples) | 2.0x | Sim | dc48a7e |
 | 2     | `predict` (supervised.py:190, 7.87% self) e :197 (4.86%) | Hoisting de lookups no loop interno de `predict` (nodes, idx_nodes, costs pré-computados, bound methods) | 20.40 s → 14.19 s (5000 samples) | 1.44x (predict: 11.35 s → 5.88 s, ~1.9x) | Sim | 84f7458 |
 | 3     | `_grow_minimax_forest` (_common.py:91, 10.22% self) | Hoisting de locals no loop O(n²) (heap.cost, heap.update, nodes, distance_fn; `cost_p` fora do loop) | 14.19 s → 12.70 s | 1.12x | Sim | 1270936 |
+| 4     | `predict` (supervised.py:205/:207, ~9% self) — paralelismo | Loop de `predict` compilado com numba `njit(parallel=True, nogil=True)` + `prange` sobre as queries (GIL-free); fallback Python para `distance_fn` customizado | 12.70 s → 8.18 s | 1.55x (predict: 5.88 s → 0.25 s, ~23x) | Sim |  |
+| 3     | `_grow_minimax_forest` (_common.py:91, 10.22% self) | Hoisting de locals no loop O(n²) (heap.cost, heap.update, nodes, distance_fn; `cost_p` fora do loop) | 14.19 s → 12.70 s | 1.12x | Sim | 1270936 |
 
 ## Estado atual
 

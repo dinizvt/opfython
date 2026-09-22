@@ -4,12 +4,67 @@
 """Share the forest operations used by the public model implementations."""
 
 import numpy as np
+from numba import njit, prange
 
 import opfython.utils.constants as c
 import opfython.utils.exception as e
 from opfython.core.heap import Heap
 from opfython.core.opf import OPF
+from opfython.math.distance import log_squared_euclidean_distance
 from opfython.subgraphs.knn import KNNSubgraph
+
+
+@njit(cache=True, parallel=True, nogil=True)
+def _predict_supervised_core(
+    train_features, costs, predicted_labels, pre_computed, pre_distances, train_idx, query_idx, query_features
+):
+    """Predict every query in parallel over the complete-graph forest.
+
+    Replicates the sequential prediction loop one operation at a time so the
+    resulting floats and labels are identical, bit for bit.
+    """
+
+    m = query_features.shape[0]
+    n = train_features.shape[0]
+
+    conquerors = np.empty(m, dtype=np.int64)
+    out_labels = np.empty(m, dtype=np.int64)
+
+    for i in prange(m):
+        j = 0
+
+        k = 0
+        conqueror = 0
+
+        if pre_computed:
+            weight = pre_distances[train_idx[0], query_idx[i]]
+        else:
+            weight = log_squared_euclidean_distance(train_features[0], query_features[i])
+
+        min_cost = max(costs[0], weight)
+
+        current_label = predicted_labels[0]
+
+        while j < n - 1 and min_cost > costs[j + 1]:
+            l = j + 1
+
+            if pre_computed:
+                weight = pre_distances[train_idx[l], query_idx[i]]
+            else:
+                weight = log_squared_euclidean_distance(train_features[l], query_features[i])
+
+            temp_min_cost = max(costs[j + 1], weight)
+            if temp_min_cost < min_cost:
+                min_cost = temp_min_cost
+                conqueror = l
+                current_label = predicted_labels[l]
+
+            j += 1
+
+        conquerors[i] = conqueror
+        out_labels[i] = current_label
+
+    return conquerors, out_labels
 
 
 def _predict_knn(model: OPF, features: np.ndarray, indexes: np.ndarray | None) -> KNNSubgraph:
