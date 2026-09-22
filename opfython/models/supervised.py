@@ -170,43 +170,51 @@ class SupervisedOPF(OPF):
         pred_subgraph = Subgraph(X_val, I=I_val)
         self._validate_pre_distances(self.subgraph, pred_subgraph)
 
+        nodes = self.subgraph.nodes
+        idx_nodes = self.subgraph.idx_nodes
+        n_nodes = self.subgraph.n_nodes
+        costs = [nodes[i].cost for i in idx_nodes]
+        distance_fn = self.distance_fn
+        pre_distances = self.pre_distances
+        pre_computed = self.pre_computed_distance
+        mark_nodes = self.subgraph.mark_nodes
+
         for i in range(pred_subgraph.n_nodes):
             j = 0
 
-            k = self.subgraph.idx_nodes[j]
+            query = pred_subgraph.nodes[i].features
+            k = idx_nodes[j]
             conqueror = k
 
-            if self.pre_computed_distance:
-                weight = self.pre_distances[self.subgraph.nodes[k].idx][pred_subgraph.nodes[i].idx]
+            if pre_computed:
+                weight = pre_distances[nodes[k].idx][pred_subgraph.nodes[i].idx]
             else:
-                weight = self.distance_fn(self.subgraph.nodes[k].features, pred_subgraph.nodes[i].features)
+                weight = distance_fn(nodes[k].features, query)
 
-            min_cost = max(self.subgraph.nodes[k].cost, weight)
+            min_cost = max(costs[0], weight)
 
-            current_label = self.subgraph.nodes[k].predicted_label
+            current_label = nodes[k].predicted_label
 
             # Later nodes cannot improve the prediction once their path costs reach the current minimum
-            while (
-                j < (self.subgraph.n_nodes - 1) and min_cost > self.subgraph.nodes[self.subgraph.idx_nodes[j + 1]].cost
-            ):
-                l = self.subgraph.idx_nodes[j + 1]
+            while j < (n_nodes - 1) and min_cost > costs[j + 1]:
+                l = idx_nodes[j + 1]
 
-                if self.pre_computed_distance:
-                    weight = self.pre_distances[self.subgraph.nodes[l].idx][pred_subgraph.nodes[i].idx]
+                if pre_computed:
+                    weight = pre_distances[nodes[l].idx][pred_subgraph.nodes[i].idx]
                 else:
-                    weight = self.distance_fn(self.subgraph.nodes[l].features, pred_subgraph.nodes[i].features)
+                    weight = distance_fn(nodes[l].features, query)
 
-                temp_min_cost = max(self.subgraph.nodes[l].cost, weight)
+                temp_min_cost = max(costs[j + 1], weight)
                 if temp_min_cost < min_cost:
                     min_cost = temp_min_cost
                     conqueror = l
-                    current_label = self.subgraph.nodes[l].predicted_label
+                    current_label = nodes[l].predicted_label
 
                 j += 1
 
             pred_subgraph.nodes[i].predicted_label = current_label
 
-            self.subgraph.mark_nodes(conqueror)
+            mark_nodes(conqueror)
 
         preds = [pred.predicted_label for pred in pred_subgraph.nodes]
 
