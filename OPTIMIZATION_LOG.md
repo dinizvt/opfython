@@ -34,6 +34,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 > Atualizar ao final de cada ciclo: top frames de self-time e observações relevantes (trade-offs, abordagens que não compensaram, próximos candidatos).
 
 - Ciclo 4 (revertido): pré-construir listas de `features`/`idx` + hoisting de `features_p`/`predicted_label_p` em `_grow_minimax_forest` → 12.70 s → 12.34 s (mediana de 3 runs, 2.8% < limiar de 3%). Abordagem não compensou o suficiente; revertida.
+- Ciclo 5 (revertido): memoização de pesos de distância em array `(n, n)` dentro de `_grow_minimax_forest` → 12.70 s → 15.95 s (regressão de ~25%). Indexação escalar de array NumPy custa mais do que a chamada numba que evita. Revertida.
 - Candidatos restantes: linha 99 (`distance_fn`, chamada numba) e loop de `predict` (:205/:207 — `mark_nodes` e `pred_subgraph.nodes[i]` por amostra).
 
 ## Resumo final
