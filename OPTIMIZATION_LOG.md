@@ -27,12 +27,14 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | ----- | --------------------------- | ---------- | -------------------- | ------- | ---------- | ---- |
 | 1     | `ufunc_generic_fastcall` + `PyArray_NewFromDescr_int` (numpy, 6.33% + 3.62% self) | `np.maximum` escalar → builtin `max` em `_grow_minimax_forest` e `SupervisedOPF.predict` | 6.00 s → 3.00 s (2000 samples) | 2.0x | Sim | dc48a7e |
 | 2     | `predict` (supervised.py:190, 7.87% self) e :197 (4.86%) | Hoisting de lookups no loop interno de `predict` (nodes, idx_nodes, costs pré-computados, bound methods) | 20.40 s → 14.19 s (5000 samples) | 1.44x (predict: 11.35 s → 5.88 s, ~1.9x) | Sim | 84f7458 |
+| 3     | `_grow_minimax_forest` (_common.py:91, 10.22% self) | Hoisting de locals no loop O(n²) (heap.cost, heap.update, nodes, distance_fn; `cost_p` fora do loop) | 14.19 s → 12.70 s | 1.12x | Sim | 1270936 |
 
 ## Estado atual
 
 > Atualizar ao final de cada ciclo: top frames de self-time e observações relevantes (trade-offs, abordagens que não compensaram, próximos candidatos).
 
--
+- Ciclo 4 (revertido): pré-construir listas de `features`/`idx` + hoisting de `features_p`/`predicted_label_p` em `_grow_minimax_forest` → 12.70 s → 12.34 s (mediana de 3 runs, 2.8% < limiar de 3%). Abordagem não compensou o suficiente; revertida.
+- Candidatos restantes: linha 99 (`distance_fn`, chamada numba) e loop de `predict` (:205/:207 — `mark_nodes` e `pred_subgraph.nodes[i]` por amostra).
 
 ## Resumo final
 
