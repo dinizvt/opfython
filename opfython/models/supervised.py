@@ -17,7 +17,11 @@ import opfython.utils.exception as e
 from opfython.core.heap import Heap
 from opfython.core.opf import OPF
 from opfython.core.subgraph import Subgraph
-from opfython.models._common import _grow_minimax_forest, _predict_supervised_core
+from opfython.models._common import (
+    _grow_minimax_forest,
+    _predict_supervised_core,
+    _relax_batch_core,
+)
 from opfython.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -57,12 +61,67 @@ class SupervisedOPF(OPF):
         logger.debug("Finding prototypes ...")
 
         self._validate_pre_distances(self.subgraph)
-        h = Heap(self.subgraph.n_nodes)
+
+        nodes = self.subgraph.nodes
+        n = self.subgraph.n_nodes
+
+        h = Heap(n)
         self.subgraph.nodes[0].pred = c.NIL
 
         h.insert(0)
 
         prototypes = []
+
+        # Parallel batch path: weights from each removed node are computed in
+        # one batch without the GIL; heap operations keep their exact order.
+        fast_path = (
+            self.distance == "log_squared_euclidean"
+            and self.distance_fn is distance_module.DISTANCES["log_squared_euclidean"]
+            and n > 1
+            and nodes[0].features.dtype == np.float64
+        )
+
+        if fast_path:
+            features = np.asarray([n.features for n in nodes], dtype=np.float64)
+            idx = np.asarray([n.idx for n in nodes], dtype=np.int64)
+            dummy_pre = np.zeros((1, 1))
+
+            while not h.is_empty():
+                p = h.remove()
+
+                nodes[p].cost = h.cost[p]
+
+                pred = nodes[p].pred
+                if pred != c.NIL:
+                    if nodes[p].label != nodes[pred].label:
+                        if nodes[p].status != c.PROTOTYPE:
+                            nodes[p].status = c.PROTOTYPE
+                            prototypes.append(p)
+
+                        if nodes[pred].status != c.PROTOTYPE:
+                            nodes[pred].status = c.PROTOTYPE
+                            prototypes.append(pred)
+
+                colors = h.color
+                active = np.asarray([q for q in range(n) if colors[q] != c.BLACK and p != q], dtype=np.int64)
+                weights = _relax_batch_core(features, idx, p, active, False, dummy_pre)
+
+                for j in range(active.shape[0]):
+                    q = int(active[j])
+                    weight = weights[j]
+
+                    if weight < h.cost[q]:
+                        nodes[q].pred = p
+
+                        h.update(q, weight)
+
+            if not prototypes and all(node.label == nodes[0].label for node in nodes):
+                nodes[0].status = c.PROTOTYPE
+                prototypes.append(0)
+
+            logger.debug("Prototypes: %s.", prototypes)
+            return
+
         while not h.is_empty():
             p = h.remove()
 
