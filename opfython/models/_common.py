@@ -81,24 +81,32 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
         else:
             heap.cost[i] = c.FLOAT_MAX
 
+    nodes = subgraph.nodes
+    heap_cost = heap.cost
+    heap_update = heap.update
+    distance_fn = model.distance_fn
+    pre_distances = model.pre_distances
+    pre_computed = model.pre_computed_distance
+
     while not heap.is_empty():
         p = heap.remove()
-        node = subgraph.nodes[p]
+        node = nodes[p]
         subgraph.idx_nodes.append(p)
-        node.cost = heap.cost[p]
+        node.cost = heap_cost[p]
 
-        for q, neighbour in enumerate(subgraph.nodes):
-            if p != q and heap.cost[p] < heap.cost[q]:
-                if model.pre_computed_distance:
-                    weight = model.pre_distances[node.idx][neighbour.idx]
+        cost_p = heap_cost[p]
+        for q, neighbour in enumerate(nodes):
+            if p != q and cost_p < heap_cost[q]:
+                if pre_computed:
+                    weight = pre_distances[node.idx][neighbour.idx]
                 else:
-                    weight = model.distance_fn(node.features, neighbour.features)
+                    weight = distance_fn(node.features, neighbour.features)
 
-                current_cost = max(heap.cost[p], weight)
-                if current_cost < heap.cost[q]:
+                current_cost = max(cost_p, weight)
+                if current_cost < heap_cost[q]:
                     neighbour.pred = p
                     neighbour.predicted_label = node.predicted_label
                     if update_labels:
                         neighbour.label = neighbour.predicted_label
 
-                    heap.update(q, current_cost)
+                    heap_update(q, current_cost)
