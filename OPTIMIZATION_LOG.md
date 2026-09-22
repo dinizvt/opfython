@@ -29,15 +29,16 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | 2     | `predict` (supervised.py:190, 7.87% self) e :197 (4.86%) | Hoisting de lookups no loop interno de `predict` (nodes, idx_nodes, costs pré-computados, bound methods) | 20.40 s → 14.19 s (5000 samples) | 1.44x (predict: 11.35 s → 5.88 s, ~1.9x) | Sim | 84f7458 |
 | 3     | `_grow_minimax_forest` (_common.py:91, 10.22% self) | Hoisting de locals no loop O(n²) (heap.cost, heap.update, nodes, distance_fn; `cost_p` fora do loop) | 14.19 s → 12.70 s | 1.12x | Sim | 1270936 |
 | 4     | `predict` (supervised.py:205/:207, ~9% self) — paralelismo | Loop de `predict` compilado com numba `njit(parallel=True, nogil=True)` + `prange` sobre as queries (GIL-free); fallback Python para `distance_fn` customizado | 12.70 s → 8.18 s | 1.55x (predict: 5.88 s → 0.25 s, ~23x) | Sim | 69edc0e |
-| 3     | `_grow_minimax_forest` (_common.py:91, 10.22% self) | Hoisting de locals no loop O(n²) (heap.cost, heap.update, nodes, distance_fn; `cost_p` fora do loop) | 14.19 s → 12.70 s | 1.12x | Sim | 1270936 |
+| 5     | `_grow_minimax_forest` (fit, ~95% do tempo restante) | Batch `prange` dos pesos de cada nó removido (njit nogil); ordem de heap preservada | 8.18 s → 6.51 s | 1.26x | Sim | 4d6972f |
 
 ## Estado atual
 
 > Atualizar ao final de cada ciclo: top frames de self-time e observações relevantes (trade-offs, abordagens que não compensaram, próximos candidatos).
 
+- Estado após ciclo 5: predict ~0.15 s (compilado e paralelo); fit ~6.2 s domina o tempo total.
 - Ciclo 4 (revertido): pré-construir listas de `features`/`idx` + hoisting de `features_p`/`predicted_label_p` em `_grow_minimax_forest` → 12.70 s → 12.34 s (mediana de 3 runs, 2.8% < limiar de 3%). Abordagem não compensou o suficiente; revertida.
 - Ciclo 5 (revertido): memoização de pesos de distância em array `(n, n)` dentro de `_grow_minimax_forest` → 12.70 s → 15.95 s (regressão de ~25%). Indexação escalar de array NumPy custa mais do que a chamada numba que evita. Revertida.
-- Candidatos restantes: linha 99 (`distance_fn`, chamada numba) e loop de `predict` (:205/:207 — `mark_nodes` e `pred_subgraph.nodes[i]` por amostra).
+- Próximos candidatos: `_find_prototypes` (protótipos, ainda sequencial com distance_fn); reutilização do batch prange para o MST.
 
 ## Resumo final
 
