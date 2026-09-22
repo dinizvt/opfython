@@ -9,6 +9,7 @@ from os import PathLike
 
 import numpy as np
 
+import opfython.math.distance as distance_module
 import opfython.math.general as g
 import opfython.math.random as r
 import opfython.utils.constants as c
@@ -16,7 +17,7 @@ import opfython.utils.exception as e
 from opfython.core.heap import Heap
 from opfython.core.opf import OPF
 from opfython.core.subgraph import Subgraph
-from opfython.models._common import _grow_minimax_forest
+from opfython.models._common import _grow_minimax_forest, _predict_supervised_core
 from opfython.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -172,51 +173,86 @@ class SupervisedOPF(OPF):
 
         nodes = self.subgraph.nodes
         idx_nodes = self.subgraph.idx_nodes
-        n_nodes = self.subgraph.n_nodes
         costs = [nodes[i].cost for i in idx_nodes]
-        distance_fn = self.distance_fn
-        pre_distances = self.pre_distances
-        pre_computed = self.pre_computed_distance
-        mark_nodes = self.subgraph.mark_nodes
+        pred_nodes = pred_subgraph.nodes
+        n_pred = pred_subgraph.n_nodes
 
-        for i in range(pred_subgraph.n_nodes):
-            j = 0
+        # Compiled parallel path: identical operation order, executed without the GIL
+        fast_path = (
+            n_pred > 1
+            and self.distance == "log_squared_euclidean"
+            and self.distance_fn is distance_module.DISTANCES["log_squared_euclidean"]
+            and pred_nodes[0].features.dtype == np.float64
+            and nodes[idx_nodes[0]].features.dtype == np.float64
+        )
 
-            query = pred_subgraph.nodes[i].features
-            k = idx_nodes[j]
-            conqueror = k
+        if fast_path:
+            train_features = np.asarray([nodes[i].features for i in idx_nodes], dtype=np.float64)
+            train_idx = np.asarray([nodes[i].idx for i in idx_nodes], dtype=np.int64)
+            query_features = np.asarray([n.features for n in pred_nodes], dtype=np.float64)
+            query_idx = np.asarray([n.idx for n in pred_nodes], dtype=np.int64)
+            predicted_labels = np.asarray([nodes[i].predicted_label for i in idx_nodes], dtype=np.int64)
 
-            if pre_computed:
-                weight = pre_distances[nodes[k].idx][pred_subgraph.nodes[i].idx]
-            else:
-                weight = distance_fn(nodes[k].features, query)
+            conquerors, out_labels = _predict_supervised_core(
+                train_features,
+                np.asarray(costs, dtype=np.float64),
+                predicted_labels,
+                self.pre_computed_distance,
+                self.pre_distances if self.pre_computed_distance else np.zeros((1, 1)),
+                train_idx,
+                query_idx,
+                query_features,
+            )
 
-            min_cost = max(costs[0], weight)
+            mark_nodes = self.subgraph.mark_nodes
+            idx_nodes_list = idx_nodes
+            for i in range(n_pred):
+                pred_nodes[i].predicted_label = int(out_labels[i])
+                mark_nodes(idx_nodes_list[int(conquerors[i])])
+        else:
+            distance_fn = self.distance_fn
+            pre_distances = self.pre_distances
+            pre_computed = self.pre_computed_distance
+            mark_nodes = self.subgraph.mark_nodes
 
-            current_label = nodes[k].predicted_label
+            for i in range(n_pred):
+                j = 0
 
-            # Later nodes cannot improve the prediction once their path costs reach the current minimum
-            while j < (n_nodes - 1) and min_cost > costs[j + 1]:
-                l = idx_nodes[j + 1]
+                query = pred_nodes[i].features
+                k = idx_nodes[j]
+                conqueror = k
 
                 if pre_computed:
-                    weight = pre_distances[nodes[l].idx][pred_subgraph.nodes[i].idx]
+                    weight = pre_distances[nodes[k].idx][pred_nodes[i].idx]
                 else:
-                    weight = distance_fn(nodes[l].features, query)
+                    weight = distance_fn(nodes[k].features, query)
 
-                temp_min_cost = max(costs[j + 1], weight)
-                if temp_min_cost < min_cost:
-                    min_cost = temp_min_cost
-                    conqueror = l
-                    current_label = nodes[l].predicted_label
+                min_cost = max(costs[0], weight)
 
-                j += 1
+                current_label = nodes[k].predicted_label
 
-            pred_subgraph.nodes[i].predicted_label = current_label
+                # Later nodes cannot improve the prediction once their path costs reach the current minimum
+                while j < (self.subgraph.n_nodes - 1) and min_cost > costs[j + 1]:
+                    l = idx_nodes[j + 1]
 
-            mark_nodes(conqueror)
+                    if pre_computed:
+                        weight = pre_distances[nodes[l].idx][pred_nodes[i].idx]
+                    else:
+                        weight = distance_fn(nodes[l].features, query)
 
-        preds = [pred.predicted_label for pred in pred_subgraph.nodes]
+                    temp_min_cost = max(costs[j + 1], weight)
+                    if temp_min_cost < min_cost:
+                        min_cost = temp_min_cost
+                        conqueror = l
+                        current_label = nodes[l].predicted_label
+
+                    j += 1
+
+                pred_nodes[i].predicted_label = current_label
+
+                mark_nodes(conqueror)
+
+        preds = [pred.predicted_label for pred in pred_nodes]
 
         logger.info("Data has been predicted.")
         logger.info("Prediction time: %s seconds.", time.time() - start)

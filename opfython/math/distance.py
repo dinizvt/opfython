@@ -509,7 +509,7 @@ def log_euclidean_distance(x: np.ndarray, y: np.ndarray) -> float:
     return c.MAX_ARC_WEIGHT * math.log(dist + 1)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def log_squared_euclidean_distance(x: np.ndarray, y: np.ndarray) -> float:
     """Calculates the log-Squared Euclidean Distance.
 
