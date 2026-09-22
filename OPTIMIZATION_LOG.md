@@ -26,7 +26,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | Ciclo | Hotspot atacado (self-time) | Otimização | Tempo antes → depois | Speedup | Commitado? | Hash |
 | ----- | --------------------------- | ---------- | -------------------- | ------- | ---------- | ---- |
 | 1     | `ufunc_generic_fastcall` + `PyArray_NewFromDescr_int` (numpy, 6.33% + 3.62% self) | `np.maximum` escalar → builtin `max` em `_grow_minimax_forest` e `SupervisedOPF.predict` | 6.00 s → 3.00 s (2000 samples) | 2.0x | Sim | dc48a7e |
-| 2     | `predict` (supervised.py:190, 7.87% self) e :197 (4.86%) | Hoisting de lookups no loop interno de `predict` (nodes, idx_nodes, costs pré-computados, bound methods) | 20.40 s → 14.19 s (5000 samples) | 1.44x (predict: 11.35 s → 5.88 s, ~1.9x) | Sim |  |
+| 2     | `predict` (supervised.py:190, 7.87% self) e :197 (4.86%) | Hoisting de lookups no loop interno de `predict` (nodes, idx_nodes, costs pré-computados, bound methods) | 20.40 s → 14.19 s (5000 samples) | 1.44x (predict: 11.35 s → 5.88 s, ~1.9x) | Sim | 84f7458 |
 
 ## Estado atual
 
