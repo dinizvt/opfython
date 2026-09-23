@@ -85,6 +85,7 @@ class SupervisedOPF(OPF):
             features = np.asarray([n.features for n in nodes], dtype=np.float64)
             idx = np.asarray([n.idx for n in nodes], dtype=np.int64)
             dummy_pre = np.zeros((1, 1))
+            heap_cost_arr = np.asarray(h.cost, dtype=np.float64)
 
             while not h.is_empty():
                 p = h.remove()
@@ -102,18 +103,20 @@ class SupervisedOPF(OPF):
                             nodes[pred].status = c.PROTOTYPE
                             prototypes.append(pred)
 
-                colors = h.color
-                active = np.asarray([q for q in range(n) if colors[q] != c.BLACK and p != q], dtype=np.int64)
-                weights = _relax_batch_core(features, idx, p, active, False, dummy_pre)
+                # Prototype search computes weights for every non-black node
+                # regardless of the tentative costs, hence the -inf bound.
+                active, weights, current_costs, flags = _relax_batch_core(
+                    features, idx, np.asarray(h.color, dtype=np.int64), p, -np.inf, heap_cost_arr, False, dummy_pre
+                )
 
                 for j in range(active.shape[0]):
                     q = int(active[j])
-                    weight = weights[j]
 
-                    if weight < h.cost[q]:
+                    if flags[j]:
                         nodes[q].pred = p
 
-                        h.update(q, weight)
+                        h.update(q, weights[j])
+                        heap_cost_arr[q] = weights[j]
 
             if not prototypes and all(node.label == nodes[0].label for node in nodes):
                 nodes[0].status = c.PROTOTYPE

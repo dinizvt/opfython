@@ -71,24 +71,43 @@ def _predict_supervised_core(
 
 
 @njit(cache=True, parallel=True, nogil=True)
-def _relax_batch_core(features, idx, p, active, pre_computed, pre_distances):
+def _relax_batch_core(features, idx, colors, p, cost_p, heap_cost_arr, pre_computed, pre_distances):
     """Compute the weights from `p` to every active node in parallel.
 
     The weights are bit-identical to calling the distance function one pair at
-    a time; only their computation is batched and parallelized.
+    a time; only their computation and the active-node selection are batched
+    and parallelized.
     """
 
-    k = active.shape[0]
-    out = np.empty(k, dtype=np.float64)
+    n = features.shape[0]
+    count = 0
+    for q in range(n):
+        if colors[q] != 2 and heap_cost_arr[q] > cost_p:
+            count += 1
 
-    for j in prange(k):
-        q = int(active[j])
+    active = np.empty(count, dtype=np.int64)
+    j = 0
+    for q in range(n):
+        if colors[q] != 2 and heap_cost_arr[q] > cost_p:
+            active[j] = q
+            j += 1
+
+    weights = np.empty(count, dtype=np.float64)
+    current_costs = np.empty(count, dtype=np.float64)
+    flags = np.empty(count, dtype=np.bool_)
+
+    for j in prange(count):
+        q = active[j]
         if pre_computed:
-            out[j] = pre_distances[idx[p], idx[q]]
+            weight = pre_distances[idx[p], idx[q]]
         else:
-            out[j] = log_squared_euclidean_distance(features[p], features[q])
+            weight = log_squared_euclidean_distance(features[p], features[q])
 
-    return out
+        weights[j] = weight
+        current_costs[j] = max(cost_p, weight)
+        flags[j] = current_costs[j] < heap_cost_arr[q]
+
+    return active, weights, current_costs, flags
 
 
 def _predict_knn(model: OPF, features: np.ndarray, indexes: np.ndarray | None) -> KNNSubgraph:
@@ -180,6 +199,7 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
         features = np.asarray([n.features for n in nodes], dtype=np.float64)
         idx = np.asarray([n.idx for n in nodes], dtype=np.int64)
         dummy_pre = np.zeros((1, 1))
+        heap_cost_arr = np.asarray(heap_cost, dtype=np.float64)
 
         while not heap.is_empty():
             p = heap.remove()
@@ -187,27 +207,23 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
             subgraph.idx_nodes.append(p)
 
             cost_p = heap_cost[p]
-            colors = heap.color
-            active = np.asarray(
-                [q for q in range(subgraph.n_nodes) if colors[q] != c.BLACK and cost_p < heap_cost[q]],
-                dtype=np.int64,
+            active, weights, current_costs, flags = _relax_batch_core(
+                features, idx, np.asarray(heap.color, dtype=np.int64), p, cost_p, heap_cost_arr, False, dummy_pre
             )
-            weights = _relax_batch_core(features, idx, p, active, False, dummy_pre)
 
             node = nodes[p]
             for j in range(active.shape[0]):
                 q = int(active[j])
                 neighbour = nodes[q]
-                weight = weights[j]
 
-                current_cost = max(cost_p, weight)
-                if current_cost < heap_cost[q]:
+                if flags[j]:
                     neighbour.pred = p
                     neighbour.predicted_label = node.predicted_label
                     if update_labels:
                         neighbour.label = neighbour.predicted_label
 
-                    heap_update(q, current_cost)
+                    heap_update(q, current_costs[j])
+                    heap_cost_arr[q] = current_costs[j]
     else:
         while not heap.is_empty():
             p = heap.remove()
