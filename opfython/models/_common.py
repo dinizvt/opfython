@@ -71,6 +71,147 @@ def _predict_supervised_core(
 
 
 @njit(cache=True, parallel=True, nogil=True)
+def _pairwise_weights(features):
+    """Compute every pairwise weight in a single parallel region.
+
+    Row i holds the weights from node i to every other node, using the exact
+    same operation order as calling the distance function pair by pair.
+    """
+
+    n = features.shape[0]
+    weights = np.empty((n, n), dtype=np.float64)
+
+    for i in prange(n):
+        fi = features[i]
+        for j in range(n):
+            weights[i, j] = log_squared_euclidean_distance(fi, features[j])
+
+    return weights
+
+
+@njit(cache=True, nogil=True)
+def _minimax_core(weights, is_prototype, labels, predicted_labels, preds, update_labels):
+    """Run the minimax forest Dijkstra over array state only.
+
+    Replicates the Python Heap and relaxation loop operation by operation so
+    the visitation order, costs, predecessors, and labels are bit-identical.
+    """
+
+    n = weights.shape[0]
+
+    heap_cost = np.empty(n, dtype=np.float64)
+    color = np.zeros(n, dtype=np.int64)
+    heap_p = np.full(n, -1, dtype=np.int64)
+    pos = np.full(n, -1, dtype=np.int64)
+    last = -1
+
+    pred = preds.copy()
+    predicted_label = predicted_labels.copy()
+    out_labels = labels.copy()
+    out_costs = np.empty(n, dtype=np.float64)
+    idx_nodes = np.empty(n, dtype=np.int64)
+    k = 0
+
+    for i in range(n):
+        if is_prototype[i]:
+            pred[i] = -1
+            predicted_label[i] = labels[i]
+            heap_cost[i] = 0.0
+            # insert(i)
+            last += 1
+            heap_p[last] = i
+            color[i] = 1
+            pos[i] = last
+            # go_up(last)
+            j = last
+            while j > 0:
+                dad = (j - 1) // 2
+                if heap_cost[heap_p[j]] < heap_cost[heap_p[dad]]:
+                    heap_p[j], heap_p[dad] = heap_p[dad], heap_p[j]
+                    pos[heap_p[j]] = j
+                    pos[heap_p[dad]] = dad
+                    j = dad
+                else:
+                    break
+        else:
+            heap_cost[i] = 1.7976931348623157e308
+
+    while last != -1:
+        # remove()
+        node = heap_p[0]
+        color[node] = 2
+        heap_p[0] = heap_p[last]
+        pos[heap_p[0]] = 0
+        pos[node] = -1
+        heap_p[last] = -1
+        last -= 1
+        # go_down(0)
+        i = 0
+        while True:
+            left = 2 * i + 1
+            right = 2 * i + 2
+            target = i
+            if left <= last and heap_cost[heap_p[left]] < heap_cost[heap_p[target]]:
+                target = left
+            if right <= last and heap_cost[heap_p[right]] < heap_cost[heap_p[target]]:
+                target = right
+            if target != i:
+                heap_p[i], heap_p[target] = heap_p[target], heap_p[i]
+                pos[heap_p[i]] = i
+                pos[heap_p[target]] = target
+                i = target
+            else:
+                break
+
+        idx_nodes[k] = node
+        k += 1
+        out_costs[node] = heap_cost[node]
+
+        cost_p = heap_cost[node]
+        for q in range(n):
+            if cost_p < heap_cost[q]:
+                weight = weights[node, q]
+
+                current_cost = max(cost_p, weight)
+                if current_cost < heap_cost[q]:
+                    pred[q] = node
+                    predicted_label[q] = predicted_label[node]
+                    if update_labels:
+                        out_labels[q] = predicted_label[q]
+
+                    # update(q, current_cost)
+                    heap_cost[q] = current_cost
+                    if color[q] == 0:
+                        last += 1
+                        heap_p[last] = q
+                        color[q] = 1
+                        pos[q] = last
+                        j2 = last
+                        while j2 > 0:
+                            dad = (j2 - 1) // 2
+                            if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
+                                heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
+                                pos[heap_p[j2]] = j2
+                                pos[heap_p[dad]] = dad
+                                j2 = dad
+                            else:
+                                break
+                    else:
+                        j2 = pos[q]
+                        while j2 > 0:
+                            dad = (j2 - 1) // 2
+                            if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
+                                heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
+                                pos[heap_p[j2]] = j2
+                                pos[heap_p[dad]] = dad
+                                j2 = dad
+                            else:
+                                break
+
+    return idx_nodes[:k], out_costs, pred, predicted_label, out_labels
+
+
+@njit(cache=True, parallel=True, nogil=True)
 def _relax_batch_core(features, idx, colors, p, cost_p, heap_cost_arr, pre_computed, pre_distances):
     """Compute the weights from `p` to every active node in parallel.
 
@@ -197,33 +338,24 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
 
     if fast_path:
         features = np.asarray([n.features for n in nodes], dtype=np.float64)
-        idx = np.asarray([n.idx for n in nodes], dtype=np.int64)
-        dummy_pre = np.zeros((1, 1))
-        heap_cost_arr = np.asarray(heap_cost, dtype=np.float64)
+        labels = np.asarray([n.label for n in nodes], dtype=np.int64)
+        predicted_labels = np.asarray([n.predicted_label for n in nodes], dtype=np.int64)
+        is_prototype = np.asarray([n.status == c.PROTOTYPE for n in nodes], dtype=np.bool_)
+        preds = np.asarray([n.pred for n in nodes], dtype=np.int64)
 
-        while not heap.is_empty():
-            p = heap.remove()
-            nodes[p].cost = heap_cost[p]
-            subgraph.idx_nodes.append(p)
+        weights = _pairwise_weights(features)
+        idx_arr, out_costs, out_pred, out_predicted, out_label = _minimax_core(
+            weights, is_prototype, labels, predicted_labels, preds, update_labels
+        )
 
-            cost_p = heap_cost[p]
-            active, weights, current_costs, flags = _relax_batch_core(
-                features, idx, np.asarray(heap.color, dtype=np.int64), p, cost_p, heap_cost_arr, False, dummy_pre
-            )
-
-            node = nodes[p]
-            for j in range(active.shape[0]):
-                q = int(active[j])
-                neighbour = nodes[q]
-
-                if flags[j]:
-                    neighbour.pred = p
-                    neighbour.predicted_label = node.predicted_label
-                    if update_labels:
-                        neighbour.label = neighbour.predicted_label
-
-                    heap_update(q, current_costs[j])
-                    heap_cost_arr[q] = current_costs[j]
+        subgraph.idx_nodes = idx_arr.tolist()
+        for i in range(subgraph.n_nodes):
+            node = nodes[i]
+            node.cost = float(out_costs[i])
+            node.pred = int(out_pred[i])
+            node.predicted_label = int(out_predicted[i])
+            if update_labels:
+                node.label = int(out_label[i])
     else:
         while not heap.is_empty():
             p = heap.remove()
