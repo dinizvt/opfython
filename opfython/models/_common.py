@@ -71,33 +71,34 @@ def _predict_supervised_core(
 
 
 @njit(cache=True, parallel=True, nogil=True)
-def _pairwise_weights(features):
-    """Compute every pairwise weight in a single parallel region.
+def _weight_row(features, node):
+    """Compute the weight row from `node` to every other node in parallel.
 
-    Row i holds the weights from node i to every other node, using the exact
-    same operation order as calling the distance function pair by pair.
+    Bit-identical to calling the distance function one pair at a time; only
+    one O(n) row is alive at a time, never the full n² matrix.
     """
 
     n = features.shape[0]
-    weights = np.empty((n, n), dtype=np.float64)
+    row = np.empty(n, dtype=np.float64)
+    fi = features[node]
 
-    for i in prange(n):
-        fi = features[i]
-        for j in range(n):
-            weights[i, j] = log_squared_euclidean_distance(fi, features[j])
+    for q in prange(n):
+        row[q] = log_squared_euclidean_distance(fi, features[q])
 
-    return weights
+    return row
 
 
 @njit(cache=True, nogil=True)
-def _minimax_core(weights, is_prototype, labels, predicted_labels, preds, update_labels):
+def _minimax_core(features, is_prototype, labels, predicted_labels, preds, update_labels):
     """Run the minimax forest Dijkstra over array state only.
 
     Replicates the Python Heap and relaxation loop operation by operation so
     the visitation order, costs, predecessors, and labels are bit-identical.
+    The weight row of each removed node is computed on the fly, keeping
+    memory at O(n) instead of O(n²).
     """
 
-    n = weights.shape[0]
+    n = features.shape[0]
 
     heap_cost = np.empty(n, dtype=np.float64)
     color = np.zeros(n, dtype=np.int64)
@@ -168,9 +169,10 @@ def _minimax_core(weights, is_prototype, labels, predicted_labels, preds, update
         out_costs[node] = heap_cost[node]
 
         cost_p = heap_cost[node]
+        row = _weight_row(features, node)
         for q in range(n):
             if cost_p < heap_cost[q]:
-                weight = weights[node, q]
+                weight = row[q]
 
                 current_cost = max(cost_p, weight)
                 if current_cost < heap_cost[q]:
@@ -343,9 +345,8 @@ def _grow_minimax_forest(model: OPF, update_labels: bool = False) -> None:
         is_prototype = np.asarray([n.status == c.PROTOTYPE for n in nodes], dtype=np.bool_)
         preds = np.asarray([n.pred for n in nodes], dtype=np.int64)
 
-        weights = _pairwise_weights(features)
         idx_arr, out_costs, out_pred, out_predicted, out_label = _minimax_core(
-            weights, is_prototype, labels, predicted_labels, preds, update_labels
+            features, is_prototype, labels, predicted_labels, preds, update_labels
         )
 
         subgraph.idx_nodes = idx_arr.tolist()

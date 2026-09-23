@@ -46,6 +46,8 @@ Issues = "https://github.com/gugarosa/opfython/issues"
 dev = [
     "pre-commit>=4.3.0",
     "pytest>=9.0.0",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.17.1",
 ]
 docs = [
     "sphinx>=8.2.3,<10",

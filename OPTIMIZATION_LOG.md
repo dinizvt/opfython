@@ -33,6 +33,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | 6     | `_find_prototypes` (MST, último trecho sequencial) | Batch `prange` reutilizando `_relax_batch_core`; ordem de heap e detecção de protótipos preservadas | 6.51 s → 5.44 s | 1.20x | Sim | 4431fb1 |
 | 7     | libgomp barrier/spin-wait (~45% self após ciclo 6) | Seleção de ativos serial no numba + 1 região prange/passo + espelho NumPy dos custos + flags de update no numba | 5.44 s → 3.62 s | 1.50x | Sim | 38013c8 |
 | 8     | libgomp barrier residual + heap Python (~34% self) | `_grow_minimax_forest` portado integralmente para numba: matriz de pesos em 1 região prange + Dijkstra sequencial compilado (heap replicado operação a operação). Trade-off de memória: matriz W (n² × 8 B ≈ 200 MB p/ n=5000), documentado antes do commit | 3.62 s → 1.43 s | 2.53x | Sim | 8916640 |
+| 9     | Memória: matriz W n² × 8 B (~200 MB p/ n=5000, ~3.2 GB p/ n=20k) | Fusão (Opção A): linha de pesos computada on-the-fly por nó extraído (`_weight_row`, região prange O(n)) dentro do `_minimax_core`; matriz W eliminada, memória O(n) | 1.43 s → 1.46 s (mediana de 3, 1.02x ≤ limiar de 3%); peak RSS fit: 1214 MB → 275 MB (n=5000) e 302 MB (n=20k, antes ~3.5 GB) | ~1.0x tempo, memória O(n²) → O(n) | Sim | b555f86 |
 
 ## Estado atual
 
@@ -43,6 +44,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 - Ciclo 5 (revertido): memoização de pesos de distância em array `(n, n)` dentro de `_grow_minimax_forest` → 12.70 s → 15.95 s (regressão de ~25%). Indexação escalar de array NumPy custa mais do que a chamada numba que evita. Revertida.
 - Próximos candidatos: `_find_prototypes` (protótipos, ainda sequencial com distance_fn); reutilização do batch prange para o MST.
 - Estado após ciclo 8: fit ~1.3 s (matriz de pesos + Dijkstra compilados em numba); predict ~0.16 s. Frames restantes no profile são o runtime OpenMP executando o cálculo O(n²) paralelizado (spin-wait produtivo do libgomp) e a própria matemática das distâncias — não há mais overhead removível de Python/interpreter identificado.
+- Ciclo 9: loop reaberto para atacar o trade-off de memória documentado no ciclo 8 (matriz W). Benchmark de memória adicionado (peak RSS via `ru_maxrss`). `_pairwise_weights` removida; `_minimax_core` recebe `features` e computa a linha de pesos do nó extraído em uma região prange por passo (`_weight_row`), preservando heap, custos, preds e labels bit a bit. Overhead de barreira por nó extraído ficou dentro do limiar (1.02x). Baseline de memória medido antes: 1214 MB peak RSS (n=5000).
 
 ## Resumo final
 
@@ -54,3 +56,4 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 - Equivalência bit-exact: 15/15 casos em todos os ciclos; pytest 498 sempre verde.
 - Commits: dc48a7e (ciclo 1), 84f7458 (ciclo 2), 1270936 (ciclo 3), 69edc0e (ciclo 4), 4d6972f (ciclo 5), 4431fb1 (ciclo 6), 38013c8 (ciclo 7), 8916640 (ciclo 8).
 - Trade-off documentado: matriz de pesos n² × 8 B (~200 MB p/ n=5000) no fit (ciclo 8).
+- Trade-off resolvido no ciclo 9: matriz W eliminada (memória O(n)); fit 1.46 s (1.02x), peak RSS 275 MB @ n=5000 e 302 MB @ n=20k. Equivalência bit-exact 15/15; pytest 498 verde.
