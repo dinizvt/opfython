@@ -32,7 +32,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | 5     | `_grow_minimax_forest` (fit, ~95% do tempo restante) | Batch `prange` dos pesos de cada nó removido (njit nogil); ordem de heap preservada | 8.18 s → 6.51 s | 1.26x | Sim | 4d6972f |
 | 6     | `_find_prototypes` (MST, último trecho sequencial) | Batch `prange` reutilizando `_relax_batch_core`; ordem de heap e detecção de protótipos preservadas | 6.51 s → 5.44 s | 1.20x | Sim | 4431fb1 |
 | 7     | libgomp barrier/spin-wait (~45% self após ciclo 6) | Seleção de ativos serial no numba + 1 região prange/passo + espelho NumPy dos custos + flags de update no numba | 5.44 s → 3.62 s | 1.50x | Sim | 38013c8 |
-| 8     | libgomp barrier residual + heap Python (~34% self) | `_grow_minimax_forest` portado integralmente para numba: matriz de pesos em 1 região prange + Dijkstra sequencial compilado (heap replicado operação a operação). Trade-off de memória: matriz W (n² × 8 B ≈ 200 MB p/ n=5000), documentado antes do commit | 3.62 s → 1.43 s | 2.53x | Sim |  |
+| 8     | libgomp barrier residual + heap Python (~34% self) | `_grow_minimax_forest` portado integralmente para numba: matriz de pesos em 1 região prange + Dijkstra sequencial compilado (heap replicado operação a operação). Trade-off de memória: matriz W (n² × 8 B ≈ 200 MB p/ n=5000), documentado antes do commit | 3.62 s → 1.43 s | 2.53x | Sim | 8916640 |
 
 ## Estado atual
 
