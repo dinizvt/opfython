@@ -30,6 +30,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | 3     | `_grow_minimax_forest` (_common.py:91, 10.22% self) | Hoisting de locals no loop O(n²) (heap.cost, heap.update, nodes, distance_fn; `cost_p` fora do loop) | 14.19 s → 12.70 s | 1.12x | Sim | 1270936 |
 | 4     | `predict` (supervised.py:205/:207, ~9% self) — paralelismo | Loop de `predict` compilado com numba `njit(parallel=True, nogil=True)` + `prange` sobre as queries (GIL-free); fallback Python para `distance_fn` customizado | 12.70 s → 8.18 s | 1.55x (predict: 5.88 s → 0.25 s, ~23x) | Sim | 69edc0e |
 | 5     | `_grow_minimax_forest` (fit, ~95% do tempo restante) | Batch `prange` dos pesos de cada nó removido (njit nogil); ordem de heap preservada | 8.18 s → 6.51 s | 1.26x | Sim | 4d6972f |
+| 6     | `_find_prototypes` (MST, último trecho sequencial) | Batch `prange` reutilizando `_relax_batch_core`; ordem de heap e detecção de protótipos preservadas | 6.51 s → 5.44 s | 1.20x | Sim | 4431fb1 |
 
 ## Estado atual
 
