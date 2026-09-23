@@ -31,6 +31,7 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | 4     | `predict` (supervised.py:205/:207, ~9% self) — paralelismo | Loop de `predict` compilado com numba `njit(parallel=True, nogil=True)` + `prange` sobre as queries (GIL-free); fallback Python para `distance_fn` customizado | 12.70 s → 8.18 s | 1.55x (predict: 5.88 s → 0.25 s, ~23x) | Sim | 69edc0e |
 | 5     | `_grow_minimax_forest` (fit, ~95% do tempo restante) | Batch `prange` dos pesos de cada nó removido (njit nogil); ordem de heap preservada | 8.18 s → 6.51 s | 1.26x | Sim | 4d6972f |
 | 6     | `_find_prototypes` (MST, último trecho sequencial) | Batch `prange` reutilizando `_relax_batch_core`; ordem de heap e detecção de protótipos preservadas | 6.51 s → 5.44 s | 1.20x | Sim | 4431fb1 |
+| 7     | libgomp barrier/spin-wait (~45% self após ciclo 6) | Seleção de ativos serial no numba + 1 região prange/passo + espelho NumPy dos custos + flags de update no numba | 5.44 s → 3.62 s | 1.50x | Sim | 38013c8 |
 
 ## Estado atual
 
