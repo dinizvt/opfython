@@ -36,11 +36,13 @@ Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizaçõe
 | Ciclo | Hotspot atacado (self-time) | Otimização | Tempo antes → depois | Speedup | Commitado? | Hash |
 | ----- | --------------------------- | ---------- | -------------------- | ------- | ---------- | ---- |
 | 1 | `_find_prototypes` (24.9% self; 78% do fit do `opf`) | `_mst_core`: MST do protótipo inteiro em numba (heap replicado operação a operação, como já fora feito com o Dijkstra do forest), eliminando o laço de relaxação Python, o `Heap` Python e o `np.asarray(h.color)` por passo; `_relax_batch_core` (agora sem uso) removido | `opf` 11.18 s → 4.25 s (fit 9.75 → 2.88 s) · `opf-semi` 41.54 s → 33.77 s (fit 36.35 → 28.38 s) | **2.63x** (`opf`) / **1.23x** (`opf-semi`) | Sim | (ver commit) |
+| 2 | `log_squared_euclidean_distance` (2 arrays temporários por par: 66.5 ns/par contra 7.1 ns/par do laço equivalente inline) | `_log_squared_euclidean_pair`: laço fundido sem alocação (`diff = x[k]-y[k]`, `total += diff*diff` sequencial, `100000*log(total+1)`), usado por `_weight_row_active`, `_mst_core` e `_predict_supervised_core`; mesmas operações na mesma ordem, logo bit-idêntico | `opf` 4.25 s → 2.55 s (fit 2.88 → 1.94 s, predict 1.37 → 0.61 s) · `opf-semi` 33.77 s → 15.39 s (fit 28.38 → 13.48 s, predict 5.39 → 1.92 s) | **1.67x** (`opf`) / **2.20x** (`opf-semi`) | Sim | (ver commit) |
 
 ## Estado atual
 
 - Ciclo 1: MST 9.16 s → 1.62 s (5.6x, medido em processo). O `fit` do `opf` passou a ser dominado pelo forest (1.13 s) e pelo `predict` (1.31 s).
 - O gargalo restante é `_weight_row_active`: kernel de distância a 9.1 ns/par contra um custo dealanceado de ~50-70 ns/par efetivo nos kernels, ou seja, a distância não é o gargalo no tamanho real — o overhead por passo (2 varreduras seriais de `active`, 4 alocações numba e 1 barreira OpenMP por nó removido) é. Para `opf-semi` (n=26299) isso vale 26299 vezes por run e domina os 24.8 s do forest.
+- Ciclo 2: o kernel de distância foi de 66.5 para 19.2 ns/par (3.5x) e o speedup paralelo de 5.6x para 8.6x. Medido em par contra par: 200000 pares aleatórios do dataset real e casos-limite (vetor nulo, 1e-300, 1e300, inteiros, vetor espelhado) sem nenhuma divergência de bit.
 - Equivalência bit-exact mantida nos dois modelos; pytest 498 verde.
 
 ## Resumo final
