@@ -71,21 +71,36 @@ def _predict_supervised_core(
 
 
 @njit(cache=True, parallel=True, nogil=True)
-def _weight_row(features, node):
-    """Compute the weight row from `node` to every other node in parallel.
+def _weight_row_active(features, node, color):
+    """Compute weight row entries only for nodes not yet settled.
 
-    Bit-identical to calling the distance function one pair at a time; only
-    one O(n) row is alive at a time, never the full n² matrix.
+    Settled nodes (color == 2) can never be improved again: their final cost
+    is <= any future cost_p, so max(cost_p, weight) < heap_cost[q] is
+    impossible. Skipping them halves the total distance work (sum n-k over
+    steps) while producing bit-identical results. The active list preserves
+    the ascending node order of the original full-row relaxation.
     """
 
     n = features.shape[0]
-    row = np.empty(n, dtype=np.float64)
+    count = 0
+    for q in range(n):
+        if color[q] != 2:
+            count += 1
+
+    active = np.empty(count, dtype=np.int64)
+    j = 0
+    for q in range(n):
+        if color[q] != 2:
+            active[j] = q
+            j += 1
+
+    row = np.empty(count, dtype=np.float64)
     fi = features[node]
 
-    for q in prange(n):
-        row[q] = log_squared_euclidean_distance(fi, features[q])
+    for j in prange(count):
+        row[j] = log_squared_euclidean_distance(fi, features[active[j]])
 
-    return row
+    return active, row
 
 
 @njit(cache=True, nogil=True)
@@ -169,10 +184,11 @@ def _minimax_core(features, is_prototype, labels, predicted_labels, preds, updat
         out_costs[node] = heap_cost[node]
 
         cost_p = heap_cost[node]
-        row = _weight_row(features, node)
-        for q in range(n):
+        active, row = _weight_row_active(features, node, color)
+        for j in range(active.shape[0]):
+            q = active[j]
             if cost_p < heap_cost[q]:
-                weight = row[q]
+                weight = row[j]
 
                 current_cost = max(cost_p, weight)
                 if current_cost < heap_cost[q]:
