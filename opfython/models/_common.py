@@ -127,20 +127,31 @@ def _settle_active(active, slot, count, node):
 
 
 @njit(cache=True, parallel=True, nogil=True)
-def _weight_row_active(features, node, active, count, row):
-    """Compute weight row entries only for nodes not yet settled.
+def _weight_row_active(features, node, active, count, cost_p, heap_cost, row, flags):
+    """Compute the weight row of `node` and which entries improve their cost.
 
     Settled nodes (color == 2) can never be improved again: their final cost
     is <= any future cost_p, so max(cost_p, weight) < heap_cost[q] is
     impossible. Skipping them halves the total distance work (sum n-k over
     steps) while producing bit-identical results. The active list preserves
     the ascending node order of the original full-row relaxation.
+
+    The improvement test is evaluated here, in the same parallel region as the
+    distances, because it reads `heap_cost` at scattered positions: the
+    feature rows streamed by the eight threads evict it from the cache between
+    steps, and a serial pass over the whole active set then pays a cache miss
+    per node. Only the entries that pass are visited by the sequential
+    relaxation, which reads nothing but the contiguous flags.
     """
 
     fi = features[node]
 
     for j in prange(count):
-        row[j] = _log_squared_euclidean_pair(fi, features[active[j]])
+        q = active[j]
+        weight = _log_squared_euclidean_pair(fi, features[q])
+        row[j] = weight
+        current = heap_cost[q]
+        flags[j] = cost_p < current and max(cost_p, weight) < current
 
 
 @njit(cache=True, nogil=True)
@@ -169,6 +180,7 @@ def _minimax_core(features, is_prototype, labels, predicted_labels, preds, updat
     active, slot = _new_active_list(n)
     count = n
     row = np.empty(n, dtype=np.float64)
+    flags = np.empty(n, dtype=np.bool_)
     k = 0
 
     for i in range(n):
@@ -228,47 +240,46 @@ def _minimax_core(features, is_prototype, labels, predicted_labels, preds, updat
 
         cost_p = heap_cost[node]
         count = _settle_active(active, slot, count, node)
-        _weight_row_active(features, node, active, count, row)
+        _weight_row_active(features, node, active, count, cost_p, heap_cost, row, flags)
         for j in range(count):
-            q = active[j]
-            if cost_p < heap_cost[q]:
+            if flags[j]:
+                q = active[j]
                 weight = row[j]
 
                 current_cost = max(cost_p, weight)
-                if current_cost < heap_cost[q]:
-                    pred[q] = node
-                    predicted_label[q] = predicted_label[node]
-                    if update_labels:
-                        out_labels[q] = predicted_label[q]
+                pred[q] = node
+                predicted_label[q] = predicted_label[node]
+                if update_labels:
+                    out_labels[q] = predicted_label[q]
 
-                    # update(q, current_cost)
-                    heap_cost[q] = current_cost
-                    if color[q] == 0:
-                        last += 1
-                        heap_p[last] = q
-                        color[q] = 1
-                        pos[q] = last
-                        j2 = last
-                        while j2 > 0:
-                            dad = (j2 - 1) // 2
-                            if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
-                                heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
-                                pos[heap_p[j2]] = j2
-                                pos[heap_p[dad]] = dad
-                                j2 = dad
-                            else:
-                                break
-                    else:
-                        j2 = pos[q]
-                        while j2 > 0:
-                            dad = (j2 - 1) // 2
-                            if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
-                                heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
-                                pos[heap_p[j2]] = j2
-                                pos[heap_p[dad]] = dad
-                                j2 = dad
-                            else:
-                                break
+                # update(q, current_cost)
+                heap_cost[q] = current_cost
+                if color[q] == 0:
+                    last += 1
+                    heap_p[last] = q
+                    color[q] = 1
+                    pos[q] = last
+                    j2 = last
+                    while j2 > 0:
+                        dad = (j2 - 1) // 2
+                        if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
+                            heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
+                            pos[heap_p[j2]] = j2
+                            pos[heap_p[dad]] = dad
+                            j2 = dad
+                        else:
+                            break
+                else:
+                    j2 = pos[q]
+                    while j2 > 0:
+                        dad = (j2 - 1) // 2
+                        if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
+                            heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
+                            pos[heap_p[j2]] = j2
+                            pos[heap_p[dad]] = dad
+                            j2 = dad
+                        else:
+                            break
 
     return idx_nodes[:k], out_costs, pred, predicted_label, out_labels
 
@@ -305,6 +316,7 @@ def _mst_core(features, labels, pred, costs, status):
     active, slot = _new_active_list(n)
     count = n
     row = np.empty(n, dtype=np.float64)
+    flags = np.empty(n, dtype=np.bool_)
 
     while last != -1:
         # remove()
@@ -348,17 +360,16 @@ def _mst_core(features, labels, pred, costs, status):
                 n_prototypes += 1
 
         count = _settle_active(active, slot, count, node)
-        _weight_row_active(features, node, active, count, row)
+        # The prototype search compares raw weights, so `cost_p` is -inf.
+        _weight_row_active(features, node, active, count, -np.inf, heap_cost, row, flags)
         for j in range(count):
-            q = active[j]
-            weight = row[j]
+            if flags[j]:
+                q = active[j]
 
-            # The prototype search compares raw weights, so `cost_p` is -inf.
-            if max(-np.inf, weight) < heap_cost[q]:
                 pred[q] = node
 
                 # update(q, weight)
-                heap_cost[q] = weight
+                heap_cost[q] = row[j]
                 if color[q] == 0:
                     last += 1
                     heap_p[last] = q
