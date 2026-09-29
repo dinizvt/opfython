@@ -92,8 +92,42 @@ def _predict_supervised_core(
     return conquerors, out_labels
 
 
+@njit(cache=True, inline="always")
+def _new_active_list(n):
+    """Return the unsettled nodes in ascending order, plus their slots.
+
+    `active` lists the nodes that are not settled yet and `slot[q]` is the
+    position of `q` inside it, which makes the removal of a settled node a
+    single shifting pass instead of the two full scans of the node set that
+    rebuilding the list from the colours would cost at every step.
+    """
+
+    active = np.arange(n, dtype=np.int64)
+    slot = np.arange(n, dtype=np.int64)
+
+    return active, slot
+
+
+@njit(cache=True, inline="always")
+def _settle_active(active, slot, count, node):
+    """Drop a settled node from the active list, keeping it sorted ascending.
+
+    The relaxation order of the original full-row loop is the ascending node
+    order, and the shifting pass preserves it, so the heap sees exactly the
+    same sequence of updates.
+    """
+
+    position = slot[node]
+    for j in range(position, count - 1):
+        following = active[j + 1]
+        active[j] = following
+        slot[following] = j
+
+    return count - 1
+
+
 @njit(cache=True, parallel=True, nogil=True)
-def _weight_row_active(features, node, color):
+def _weight_row_active(features, node, active, count, row):
     """Compute weight row entries only for nodes not yet settled.
 
     Settled nodes (color == 2) can never be improved again: their final cost
@@ -103,26 +137,10 @@ def _weight_row_active(features, node, color):
     the ascending node order of the original full-row relaxation.
     """
 
-    n = features.shape[0]
-    count = 0
-    for q in range(n):
-        if color[q] != 2:
-            count += 1
-
-    active = np.empty(count, dtype=np.int64)
-    j = 0
-    for q in range(n):
-        if color[q] != 2:
-            active[j] = q
-            j += 1
-
-    row = np.empty(count, dtype=np.float64)
     fi = features[node]
 
     for j in prange(count):
         row[j] = _log_squared_euclidean_pair(fi, features[active[j]])
-
-    return active, row
 
 
 @njit(cache=True, nogil=True)
@@ -148,6 +166,9 @@ def _minimax_core(features, is_prototype, labels, predicted_labels, preds, updat
     out_labels = labels.copy()
     out_costs = np.empty(n, dtype=np.float64)
     idx_nodes = np.empty(n, dtype=np.int64)
+    active, slot = _new_active_list(n)
+    count = n
+    row = np.empty(n, dtype=np.float64)
     k = 0
 
     for i in range(n):
@@ -206,8 +227,9 @@ def _minimax_core(features, is_prototype, labels, predicted_labels, preds, updat
         out_costs[node] = heap_cost[node]
 
         cost_p = heap_cost[node]
-        active, row = _weight_row_active(features, node, color)
-        for j in range(active.shape[0]):
+        count = _settle_active(active, slot, count, node)
+        _weight_row_active(features, node, active, count, row)
+        for j in range(count):
             q = active[j]
             if cost_p < heap_cost[q]:
                 weight = row[j]
@@ -280,6 +302,9 @@ def _mst_core(features, labels, pred, costs, status):
 
     prototypes = np.empty(n, dtype=np.int64)
     n_prototypes = 0
+    active, slot = _new_active_list(n)
+    count = n
+    row = np.empty(n, dtype=np.float64)
 
     while last != -1:
         # remove()
@@ -322,8 +347,9 @@ def _mst_core(features, labels, pred, costs, status):
                 prototypes[n_prototypes] = pred_node
                 n_prototypes += 1
 
-        active, row = _weight_row_active(features, node, color)
-        for j in range(active.shape[0]):
+        count = _settle_active(active, slot, count, node)
+        _weight_row_active(features, node, active, count, row)
+        for j in range(count):
             q = active[j]
             weight = row[j]
 
