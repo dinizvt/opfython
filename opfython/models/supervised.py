@@ -19,8 +19,8 @@ from opfython.core.opf import OPF
 from opfython.core.subgraph import Subgraph
 from opfython.models._common import (
     _grow_minimax_forest,
+    _mst_core,
     _predict_supervised_core,
-    _relax_batch_core,
 )
 from opfython.utils.logging import get_logger
 
@@ -72,8 +72,9 @@ class SupervisedOPF(OPF):
 
         prototypes = []
 
-        # Parallel batch path: weights from each removed node are computed in
-        # one batch without the GIL; heap operations keep their exact order.
+        # Parallel compiled path: the whole prototype search runs over array
+        # state, with the weights of each removed node computed in one batch
+        # without the GIL and the heap replicated operation by operation.
         fast_path = (
             self.distance == "log_squared_euclidean"
             and self.distance_fn is distance_module.DISTANCES["log_squared_euclidean"]
@@ -83,40 +84,18 @@ class SupervisedOPF(OPF):
 
         if fast_path:
             features = np.asarray([n.features for n in nodes], dtype=np.float64)
-            idx = np.asarray([n.idx for n in nodes], dtype=np.int64)
-            dummy_pre = np.zeros((1, 1))
-            heap_cost_arr = np.asarray(h.cost, dtype=np.float64)
+            labels = np.asarray([n.label for n in nodes], dtype=np.int64)
+            preds = np.asarray([n.pred for n in nodes], dtype=np.int64)
+            costs = np.zeros(n, dtype=np.float64)
+            statuses = np.asarray([n.status for n in nodes], dtype=np.int64)
 
-            while not h.is_empty():
-                p = h.remove()
+            prototypes = _mst_core(features, labels, preds, costs, statuses).tolist()
 
-                nodes[p].cost = h.cost[p]
-
-                pred = nodes[p].pred
-                if pred != c.NIL:
-                    if nodes[p].label != nodes[pred].label:
-                        if nodes[p].status != c.PROTOTYPE:
-                            nodes[p].status = c.PROTOTYPE
-                            prototypes.append(p)
-
-                        if nodes[pred].status != c.PROTOTYPE:
-                            nodes[pred].status = c.PROTOTYPE
-                            prototypes.append(pred)
-
-                # Prototype search computes weights for every non-black node
-                # regardless of the tentative costs, hence the -inf bound.
-                active, weights, current_costs, flags = _relax_batch_core(
-                    features, idx, np.asarray(h.color, dtype=np.int64), p, -np.inf, heap_cost_arr, False, dummy_pre
-                )
-
-                for j in range(active.shape[0]):
-                    q = int(active[j])
-
-                    if flags[j]:
-                        nodes[q].pred = p
-
-                        h.update(q, weights[j])
-                        heap_cost_arr[q] = weights[j]
+            for i in range(n):
+                node = nodes[i]
+                node.cost = float(costs[i])
+                node.pred = int(preds[i])
+                node.status = int(statuses[i])
 
             if not prototypes and all(node.label == nodes[0].label for node in nodes):
                 nodes[0].status = c.PROTOTYPE

@@ -230,43 +230,115 @@ def _minimax_core(features, is_prototype, labels, predicted_labels, preds, updat
 
 
 @njit(cache=True, parallel=True, nogil=True)
-def _relax_batch_core(features, idx, colors, p, cost_p, heap_cost_arr, pre_computed, pre_distances):
-    """Compute the weights from `p` to every active node in parallel.
+def _mst_core(features, labels, pred, costs, status):
+    """Run the prototype minimum spanning tree over array state only.
 
-    The weights are bit-identical to calling the distance function one pair at
-    a time; only their computation and the active-node selection are batched
-    and parallelized.
+    Replicates the Python Heap and the relaxation loop of
+    `SupervisedOPF._find_prototypes` operation by operation, so the removal
+    order, the costs, the predecessors and the prototypes are bit-identical.
+    The weight row of each removed node is computed on the fly and the
+    relaxation stays inside the compiled loop, so no per-node Python work
+    remains.
     """
 
     n = features.shape[0]
-    count = 0
-    for q in range(n):
-        if colors[q] != 2 and heap_cost_arr[q] > cost_p:
-            count += 1
 
-    active = np.empty(count, dtype=np.int64)
-    j = 0
-    for q in range(n):
-        if colors[q] != 2 and heap_cost_arr[q] > cost_p:
-            active[j] = q
-            j += 1
+    heap_cost = np.empty(n, dtype=np.float64)
+    color = np.zeros(n, dtype=np.int64)
+    heap_p = np.full(n, -1, dtype=np.int64)
+    pos = np.full(n, -1, dtype=np.int64)
+    for i in range(n):
+        heap_cost[i] = 1.7976931348623157e308
 
-    weights = np.empty(count, dtype=np.float64)
-    current_costs = np.empty(count, dtype=np.float64)
-    flags = np.empty(count, dtype=np.bool_)
+    # insert(0): the first node enters the queue alone, with `FLOAT_MAX` cost.
+    last = 0
+    heap_p[0] = 0
+    color[0] = 1
+    pos[0] = 0
 
-    for j in prange(count):
-        q = active[j]
-        if pre_computed:
-            weight = pre_distances[idx[p], idx[q]]
-        else:
-            weight = log_squared_euclidean_distance(features[p], features[q])
+    prototypes = np.empty(n, dtype=np.int64)
+    n_prototypes = 0
 
-        weights[j] = weight
-        current_costs[j] = max(cost_p, weight)
-        flags[j] = current_costs[j] < heap_cost_arr[q]
+    while last != -1:
+        # remove()
+        node = heap_p[0]
+        color[node] = 2
+        heap_p[0] = heap_p[last]
+        pos[heap_p[0]] = 0
+        pos[node] = -1
+        heap_p[last] = -1
+        last -= 1
+        # go_down(0)
+        i = 0
+        while True:
+            left = 2 * i + 1
+            right = 2 * i + 2
+            target = i
+            if left <= last and heap_cost[heap_p[left]] < heap_cost[heap_p[target]]:
+                target = left
+            if right <= last and heap_cost[heap_p[right]] < heap_cost[heap_p[target]]:
+                target = right
+            if target != i:
+                heap_p[i], heap_p[target] = heap_p[target], heap_p[i]
+                pos[heap_p[i]] = i
+                pos[heap_p[target]] = target
+                i = target
+            else:
+                break
 
-    return active, weights, current_costs, flags
+        costs[node] = heap_cost[node]
+
+        pred_node = pred[node]
+        if pred_node != -1 and labels[node] != labels[pred_node]:
+            if status[node] != 1:
+                status[node] = 1
+                prototypes[n_prototypes] = node
+                n_prototypes += 1
+
+            if status[pred_node] != 1:
+                status[pred_node] = 1
+                prototypes[n_prototypes] = pred_node
+                n_prototypes += 1
+
+        active, row = _weight_row_active(features, node, color)
+        for j in range(active.shape[0]):
+            q = active[j]
+            weight = row[j]
+
+            # The prototype search compares raw weights, so `cost_p` is -inf.
+            if max(-np.inf, weight) < heap_cost[q]:
+                pred[q] = node
+
+                # update(q, weight)
+                heap_cost[q] = weight
+                if color[q] == 0:
+                    last += 1
+                    heap_p[last] = q
+                    color[q] = 1
+                    pos[q] = last
+                    j2 = last
+                    while j2 > 0:
+                        dad = (j2 - 1) // 2
+                        if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
+                            heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
+                            pos[heap_p[j2]] = j2
+                            pos[heap_p[dad]] = dad
+                            j2 = dad
+                        else:
+                            break
+                else:
+                    j2 = pos[q]
+                    while j2 > 0:
+                        dad = (j2 - 1) // 2
+                        if heap_cost[heap_p[j2]] < heap_cost[heap_p[dad]]:
+                            heap_p[j2], heap_p[dad] = heap_p[dad], heap_p[j2]
+                            pos[heap_p[j2]] = j2
+                            pos[heap_p[dad]] = dad
+                            j2 = dad
+                        else:
+                            break
+
+    return prototypes[:n_prototypes]
 
 
 def _predict_knn(model: OPF, features: np.ndarray, indexes: np.ndarray | None) -> KNNSubgraph:

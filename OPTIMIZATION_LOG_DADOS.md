@@ -1,0 +1,48 @@
+# OPTIMIZATION_LOG_DADOS.md
+
+Registro vivo das iterações do protocolo definido em [OPTIMIZATION_LOOP_DADOS.md](OPTIMIZATION_LOOP_DADOS.md), usando os datasets e as predições reais do projeto `semi-supervised-ids`.
+Preencher a cada ciclo. Nenhuma entrada abaixo deve ser apagada — otimizações revertidas também são resultados.
+
+## Baseline
+
+- Data: 2026-09-29
+- Commit de partida: ab299ed (cycle 10 do loop sintético)
+- Benchmark de referência: `scripts/benchmark_dados.py` (nsl-kdd binary, fração 0.05), 3 runs, mediana
+  - `SupervisedOPF`: `./.venv/bin/python scripts/benchmark_dados.py --model opf --fraction 0.05`
+  - `SemiSupervisedOPF`: `./.venv/bin/python scripts/benchmark_dados.py --model opf-semi --fraction 0.05 --limit-unlabeled 20000`
+
+| modelo | fit | predict | total | peak RSS |
+| --- | --- | --- | --- | --- |
+| `opf` | 9.75 s | 1.43 s | 11.18 s | 256 MB |
+| `opf-semi` | 36.35 s | 5.19 s | 41.54 s | 277 MB |
+
+> Observação de máquina: estes tempos saem ~2.2x acima da tabela de referência de [OPTIMIZATION_LOOP_DADOS.md](OPTIMIZATION_LOOP_DADOS.md) (4.5–5.2 s / 12.8–14.7 s), de forma consistente nos dois modelos e com `/proc/loadavg` sem outro `benchmark_dados` em execução. A medição interna por fase (abaixo) explica onde o tempo está, e todos os ciclos são comparados contra este baseline medido nesta mesma máquina, sempre com A/B na mesma sessão.
+
+- Profile (phase timing dentro do processo, `Subgraph` → `_find_prototypes` → `_grow_minimax_forest` → `predict`):
+
+| fase | `opf` (n=6299) | `opf-semi` (n=26299) |
+| --- | --- | --- |
+| `_find_prototypes` (MST) | **9.16 s (78%)** | 9.55 s (24%) |
+| `_grow_minimax_forest` | 1.39 s (12%) | **24.82 s (63%)** |
+| `predict` | 1.27 s (11%) | 4.95 s (13%) |
+
+- Hotspot nº 1: `_find_prototypes` (MST) — 6.6x mais lento que `_grow_minimax_forest` sobre o *mesmo* grafo, apesar de computar as mesmas ~n²/2 distâncias. Causa: o laço de relaxação ainda é Python (2.0e7 iterações por run), o `Heap` é a classe Python, e `np.asarray(h.color)` reconstrói um array de n elementos a cada um dos n passos.
+- py-spy (`--format raw --native`): 24.9% das amostras em `_find_prototypes` (supervised.py:109), 11.5% em `_grow_minimax_forest` (_common.py:365), 9.4% em `predict` (supervised.py:266), ~6.5% em frames do `Heap` Python; o restante (59%) é o runtime OpenMP nos threads workers, não simbolizado.
+- Throughput do kernel de distância (microbenchmark, 2000×52, prange): 9.1 ns/par (110 M pares/s), sendo 1.8 ns do `log` e 7.3 ns da soma de 52 dims — a soma escalar com dependência serial, não vetorizável sem reordenar (o que quebraria o bit-exact). Logo o gargalo do `fit` é o laço Python do MST, não a matemática.
+- Equivalência bit-exact: harness `scripts/equivalence_check_dados.py` (nsl-kdd binary 0.05, `SupervisedOPF` + `SemiSupervisedOPF`), compara `preds`, `cost`, `pred`, `label`, `predicted_label`, `status` e `idx_nodes` — floats pelo padrão de 64 bits, sem tolerância. pytest 498 verde.
+
+## Ciclos
+
+| Ciclo | Hotspot atacado (self-time) | Otimização | Tempo antes → depois | Speedup | Commitado? | Hash |
+| ----- | --------------------------- | ---------- | -------------------- | ------- | ---------- | ---- |
+| 1 | `_find_prototypes` (24.9% self; 78% do fit do `opf`) | `_mst_core`: MST do protótipo inteiro em numba (heap replicado operação a operação, como já fora feito com o Dijkstra do forest), eliminando o laço de relaxação Python, o `Heap` Python e o `np.asarray(h.color)` por passo; `_relax_batch_core` (agora sem uso) removido | `opf` 11.18 s → 4.25 s (fit 9.75 → 2.88 s) · `opf-semi` 41.54 s → 33.77 s (fit 36.35 → 28.38 s) | **2.63x** (`opf`) / **1.23x** (`opf-semi`) | Sim | (ver commit) |
+
+## Estado atual
+
+- Ciclo 1: MST 9.16 s → 1.62 s (5.6x, medido em processo). O `fit` do `opf` passou a ser dominado pelo forest (1.13 s) e pelo `predict` (1.31 s).
+- O gargalo restante é `_weight_row_active`: kernel de distância a 9.1 ns/par contra um custo dealanceado de ~50-70 ns/par efetivo nos kernels, ou seja, a distância não é o gargalo no tamanho real — o overhead por passo (2 varreduras seriais de `active`, 4 alocações numba e 1 barreira OpenMP por nó removido) é. Para `opf-semi` (n=26299) isso vale 26299 vezes por run e domina os 24.8 s do forest.
+- Equivalência bit-exact mantida nos dois modelos; pytest 498 verde.
+
+## Resumo final
+
+> Preencher ao encerrar o loop: speedup acumulado (baseline → final) e lista de commits.
