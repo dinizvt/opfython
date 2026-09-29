@@ -3,6 +3,8 @@
 
 """Share the forest operations used by the public model implementations."""
 
+import math
+
 import numpy as np
 from numba import njit, prange
 
@@ -12,9 +14,29 @@ import opfython.utils.constants as c
 import opfython.utils.exception as e
 from opfython.core.heap import Heap
 from opfython.core.opf import OPF
-from opfython.math.distance import log_squared_euclidean_distance
 
 from opfython.subgraphs.knn import KNNSubgraph
+
+
+@njit(cache=True, inline="always")
+def _log_squared_euclidean_pair(features_a, features_b):
+    """Return the log-squared Euclidean distance of two feature vectors.
+
+    The registered `log_squared_euclidean_distance` builds the squared
+    differences in a temporary array and reduces it in a second pass, so every
+    pair costs two allocations and an extra round trip through memory. This
+    fused loop performs the very same operations in the same order --
+    `diff = x[k] - y[k]`, `total += diff * diff` accumulated sequentially,
+    then `MAX_ARC_WEIGHT * log(total + 1)` -- so the result is bit-identical
+    while the temporaries disappear.
+    """
+
+    total = 0.0
+    for k in range(features_a.shape[0]):
+        diff = features_a[k] - features_b[k]
+        total += diff * diff
+
+    return 100000.0 * math.log(total + 1.0)
 
 
 @njit(cache=True, parallel=True, nogil=True)
@@ -42,7 +64,7 @@ def _predict_supervised_core(
         if pre_computed:
             weight = pre_distances[train_idx[0], query_idx[i]]
         else:
-            weight = log_squared_euclidean_distance(train_features[0], query_features[i])
+            weight = _log_squared_euclidean_pair(train_features[0], query_features[i])
 
         min_cost = max(costs[0], weight)
 
@@ -54,7 +76,7 @@ def _predict_supervised_core(
             if pre_computed:
                 weight = pre_distances[train_idx[l], query_idx[i]]
             else:
-                weight = log_squared_euclidean_distance(train_features[l], query_features[i])
+                weight = _log_squared_euclidean_pair(train_features[l], query_features[i])
 
             temp_min_cost = max(costs[j + 1], weight)
             if temp_min_cost < min_cost:
@@ -98,7 +120,7 @@ def _weight_row_active(features, node, color):
     fi = features[node]
 
     for j in prange(count):
-        row[j] = log_squared_euclidean_distance(fi, features[active[j]])
+        row[j] = _log_squared_euclidean_pair(fi, features[active[j]])
 
     return active, row
 
