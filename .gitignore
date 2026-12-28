@@ -27,9 +27,3 @@ docs/generated/
 .idea/
 .vscode/
 *~
-
-# Optimization loop over real data
-scripts/.cache_dados/
-scripts/.golden_dados/
-profile.raw
-profile.svg
